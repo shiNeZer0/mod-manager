@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>VAM Mod 管理器</title>
+  <link rel="stylesheet" href="qrc:///web/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 顶部工具栏 -->
+    <header class="toolbar">
+      <h1 class="app-title">VAM Mod 管理器</h1>
+      <div class="toolbar-actions">
+        <span class="source-dir" :title="sourceDir">{{ sourceDir }}</span>
+        <button class="btn" @click="chooseDirectory">选择目录</button>
+        <button class="btn" @click="cleanupCache">清理缓存</button>
+        <button class="btn btn-primary" :disabled="scanning" @click="startScan">
+          {{ scanning ? '扫描中...' : '重新扫描' }}
+        </button>
+        <div v-if="scanning" class="progress-wrap">
+          <div class="progress-bar">
+            <div class="progress-fill" :style="{ width: progressPct + '%' }"></div>
+          </div>
+          <span class="progress-text">{{ progressMsg }}</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 视图切换 -->
+    <nav class="view-tabs">
+      <button v-for="v in views" :key="v.key" class="tab"
+              :class="{ active: currentView === v.key }" @click="switchView(v.key)">
+        {{ v.label }}
+      </button>
+      <span class="tabs-spacer"></span>
+      <button class="btn btn-sm" :disabled="!currentDir" @click="goUp">↑ 向上</button>
+      <nav class="crumbs">
+        <button class="crumb" :class="{ active: !currentDir }" @click="currentDir = ''; loadMods()">根目录</button>
+        <template v-for="(c, i) in dirCrumbs()" :key="i">
+          <span class="crumb-sep">/</span>
+          <button class="crumb" :class="{ active: i === dirCrumbs().length - 1 }"
+                  @click="goDir(c.index)">{{ c.name }}</button>
+        </template>
+      </nav>
+    </nav>
+
+    <!-- 初始化失败 -->
+    <div v-if="bridgeError" class="error-banner">
+      桥接初始化失败：{{ bridgeError }}
+    </div>
+
+    <!-- 列表视图 -->
+    <section v-if="currentView === 'mods'" class="view">
+      <div v-if="loading" class="state">加载中...</div>
+      <div v-else-if="folders.length === 0 && mods.length === 0" class="state">
+        {{ query || statusFilter !== 'all' || authorFilter || vamFilter ? '没有匹配的 mod' : '此文件夹为空' }}
+      </div>
+      <template v-else>
+        <div v-if="folders.length" class="card-grid folder-grid">
+          <div v-for="f in folders" :key="f.rel_path" class="card folder-card" @click="openDir(f)">
+            <div class="folder-icon">📁</div>
+            <div class="card-body">
+              <div class="card-name" :title="f.name">{{ f.name }}</div>
+            </div>
+          </div>
+        </div>
+        <div v-if="mods.length" class="card-grid">
+          <div v-for="m in mods" :key="m.file_path" class="card" @click="openDetail(m.file_path)">
+            <div class="card-thumb" :data-path="m.file_path">
+              <img v-if="previews[m.file_path]" :src="previews[m.file_path]" alt=""
+                   loading="lazy" decoding="async">
+              <span v-else class="thumb-placeholder">{{ m.package }}</span>
+              <span class="badge" :class="m.status">{{ statusText(m.status) }}</span>
+            </div>
+            <div class="card-body">
+              <div class="card-name" :title="m.package">{{ m.package }}</div>
+              <div class="card-meta">{{ m.creator }} · {{ m.version_from_name || m.version }}</div>
+              <div class="card-size">{{ formatSize(m.size_bytes) }}</div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 底部浮动筛选容器（fixed 全宽贴底；折叠=单行摘要，展开=容器内挤出表单区） -->
+      <div class="filter-dock">
+        <transition name="filter-dock">
+          <div v-if="panelOpen" class="filter-fields">
+            <input class="search-input" v-model="query" placeholder="搜索作者 / 包名 / 文件名..."
+                   @input="onQueryInput">
+            <select class="select" v-model="statusFilter" @change="loadMods">
+              <option value="all">全部状态</option>
+              <option value="ok">正常</option>
+              <option value="missing">缺依赖</option>
+              <option value="mismatch">版本不匹配</option>
+              <option value="error">解析失败</option>
+            </select>
+            <select class="select" v-model="sortKey" @change="loadMods">
+              <option value="name">按名称</option>
+              <option value="size">按大小</option>
+              <option value="creator">按作者</option>
+            </select>
+            <select class="select" v-model="authorFilter" @change="loadMods">
+              <option value="">全部作者</option>
+              <option v-for="a in authorOptions" :key="a" :value="a">{{ a }}</option>
+              <option value="__unknown__">未知</option>
+            </select>
+            <select class="select" v-model="vamFilter" @change="loadMods">
+              <option value="">全部兼容版本</option>
+              <option v-for="v in vamOptions" :key="v" :value="v">{{ v }}</option>
+              <option value="__unknown__">未知</option>
+            </select>
+            <button class="btn" @click="resetFilters">重置</button>
+            <button class="btn" @click="togglePanel">收起</button>
+          </div>
+        </transition>
+        <button class="filter-fab" @click="togglePanel">
+          <span class="filter-fab-text">
+            <template v-if="filterSummary()">筛选：{{ filterSummary() }}</template>
+            <template v-else>筛选条件</template>
+            <span class="filter-fab-arrow">{{ panelOpen ? '▾' : '▸' }}</span>
+          </span>
+          <span class="filter-fab-count">共 {{ mods.length }} 个</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 重复检测视图 -->
+    <section v-if="currentView === 'dups'" class="view">
+      <div v-if="dups.length === 0" class="state">未发现重复包</div>
+      <div v-else class="dup-list">
+        <div v-for="g in dups" :key="g.key" class="dup-group">
+          <div class="dup-head">
+            {{ g.key }}
+            <span v-if="g.is_strong" class="badge badge-strong">含完全相同文件</span>
+            <span class="count">共 {{ g.mods.length }} 个版本</span>
+          </div>
+          <div class="dup-mods">
+            <div v-for="m in g.mods" :key="m.file_path" class="dup-mod" @click="openDetail(m.file_path)">
+              {{ m.version_from_name || m.version }} · {{ formatSize(m.size_bytes) }}
+              <span class="hash">{{ shortHash(m.hash_md5) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 统计视图 -->
+    <section v-if="currentView === 'stats'" class="view">
+      <div class="stat-total">共 {{ stats.total }} 个 mod</div>
+      <div class="chart-grid">
+        <div class="chart-box">
+          <h3>作者分布</h3>
+          <div ref="chartAuthor" class="chart"></div>
+        </div>
+        <div class="chart-box">
+          <h3>许可证分布</h3>
+          <div ref="chartLicense" class="chart"></div>
+        </div>
+        <div class="chart-box">
+          <h3>作者占比</h3>
+          <div ref="chartContent" class="chart"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 详情抽屉 -->
+    <transition name="drawer">
+      <div v-if="detail" class="drawer-overlay" @click.self="closeDetail">
+        <aside class="drawer">
+          <header class="drawer-head">
+            <h2>{{ detail.package }}</h2>
+            <div class="drawer-actions">
+              <button class="btn" @click="exportMod">导出</button>
+              <button class="btn btn-close" @click="closeDetail">×</button>
+            </div>
+          </header>
+          <div class="drawer-body">
+            <img v-if="detailPreview" :src="detailPreview" class="detail-preview" alt="">
+            <dl class="detail-meta">
+              <dt>作者</dt><dd>{{ detail.creator }}</dd>
+              <dt>版本</dt><dd>{{ detail.version || detail.version_from_name }}</dd>
+              <dt>许可证</dt><dd>{{ detail.license_type || '未知' }}</dd>
+              <dt>兼容 VAM</dt><dd>{{ detail.vam_version || '未知' }}</dd>
+              <dt>大小</dt><dd>{{ formatSize(detail.size_bytes) }}</dd>
+              <dt>描述</dt><dd>{{ detail.description || '无' }}</dd>
+              <dt>状态</dt><dd>{{ statusText(detail.status) }}</dd>
+            </dl>
+
+            <h3>依赖</h3>
+            <div v-if="detail.deps && detail.deps.length" ref="depGraphEl" class="dep-graph"></div>
+            <div v-else class="state">无依赖</div>
+
+            <h3>被引用</h3>
+            <ul v-if="detail.backrefs && detail.backrefs.length" class="backref-list">
+              <li v-for="r in detail.backrefs" :key="r">{{ r }}</li>
+            </ul>
+            <div v-else class="state">无反向依赖</div>
+
+            <h3>包内文件（{{ detail.file_tree ? detail.file_tree.length : 0 }}）</h3>
+            <ul class="file-tree">
+              <li v-for="f in (detail.file_tree || []).slice(0, 200)" :key="f.name">
+                <span class="file-name">{{ f.name }}</span>
+                <span class="file-size">{{ formatSize(f.size) }}</span>
+              </li>
+              <li v-if="detail.file_tree && detail.file_tree.length > 200" class="file-more">
+                还有 {{ detail.file_tree.length - 200 }} 个文件未列出
+              </li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </transition>
+  </div>
+
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="qrc:///web/lib/vue.global.prod.js"></script>
+  <script src="qrc:///web/lib/echarts.min.js"></script>
+  <script src="qrc:///web/app.js"></script>
+</body>
+</html>

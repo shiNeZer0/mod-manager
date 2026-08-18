@@ -1,0 +1,12 @@
+{
+  "licenseType": "CC BY",
+  "creatorName": "xiaotumo",
+  "packageName": "CaoYing",
+  "description": "Boss963",
+  "contentList": ["Saves"],
+  "programVersion": "1.22.0.3",
+  "dependencies": {
+    "AshAuryn.Pose_Tools.latest": {"licenseType": "CC BY", "dependencies": {}},
+    "lv.L-Victoria.3": {"licenseType": "PC", "dependencies": {}}
+  }
+}
